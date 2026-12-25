@@ -1,8 +1,9 @@
+import { control, describe } from "./followup";
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import PersonalHome from "./PersonalHome";
 import "./personal-demo.css";
-const key = "yiban-public-personal-demo-v07";
+const key = "yiban-public-personal-demo-v08";
 const example = {
   goals: [
     {
@@ -16,16 +17,18 @@ const example = {
   pendingApproval: null as any,
 };
 let state = structuredClone(example);
-try {
-  const stored = JSON.parse(localStorage.getItem(key) || "null");
-  if (
-    stored &&
-    Array.isArray(stored.tasks) &&
-    Array.isArray(stored.goals) &&
-    Array.isArray(stored.routines)
-  )
-    state = stored;
-} catch {}
+function syncState() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || "null");
+    if (
+      stored &&
+      Array.isArray(stored.tasks) &&
+      Array.isArray(stored.goals) &&
+      Array.isArray(stored.routines)
+    )
+      state = stored;
+  } catch {}
+}
 function save() {
   try {
     localStorage.setItem(key, JSON.stringify(state));
@@ -37,6 +40,7 @@ const project = {
   memory: [{ id: "m1", text: "偏好带来源、承认未知的研究结论（示例）" }],
 };
 async function api(path: string, options: RequestInit = {}) {
+  syncState();
   const body = options.body ? JSON.parse(String(options.body)) : {};
   const suffix = path.split("/public-example")[1] || "";
   if (!options.method || options.method === "GET")
@@ -45,29 +49,28 @@ async function api(path: string, options: RequestInit = {}) {
     const text = body.text.trim();
     let answer =
       "**交互示例 · 未调用模型**\n\n真实版本会理解任务，自动选择研究或项目回顾，把进展和带来源的交付带回对话。这个公开页面只演示流程，不生成真实结论。";
-    if (
-      /^(确认跟进|确认|可以|好)[。！!]?$/i.test(text) &&
-      state.pendingApproval
-    ) {
-      const p = state.pendingApproval;
-      (state.routines as any[]).push({
-        ...p,
-        id: crypto.randomUUID(),
-        enabled: true,
-        executions: 0,
-        nextAt: new Date(Date.now() + p.intervalMinutes * 60000).toISOString(),
-      });
-      state.pendingApproval = null;
-      answer =
-        "**交互示例 · 未启用真实调度**\n\n示例跟进已保存，可说“暂停全部跟进”。公开页面不会按时调用模型。";
-    } else if (
-      /^(取消跟进|取消|算了)[。！!]?$/i.test(text) &&
-      state.pendingApproval
-    ) {
-      state.pendingApproval = null;
-      answer = "已取消示例跟进设置。";
-    } else {
-      state.pendingApproval = null;
+    const action = control(
+      state,
+      text,
+      Date.now(),
+      crypto.randomUUID(),
+      (input) => {
+        (state.routines as any[]).push({
+          ...input,
+          id: crypto.randomUUID(),
+          enabled: true,
+          executions: 0,
+          nextAt: new Date(
+            Date.now() + input.intervalMinutes * 60000,
+          ).toISOString(),
+        });
+      },
+      body.expected,
+      body.target,
+    );
+    if (action !== undefined)
+      answer = "**浏览器示例 · 不会实际执行**\n\n" + action;
+    else {
       if (/暂停.*(全部|所有).*跟进/.test(text)) {
         (state.routines as any[]).forEach((r) => (r.enabled = false));
         answer = "已暂停当前浏览器的全部示例跟进。没有真实后台任务。";
@@ -99,13 +102,22 @@ async function api(path: string, options: RequestInit = {}) {
             十: 10,
           };
           const times = Number(n[1]) || chinese[n[1]];
+          const prompt =
+            text
+              .replace(/每[天周]/, "")
+              .replace(/[，, ]*(?:最多|总共|一共|共).*?次/, "")
+              .trim() || "回顾项目进展";
           state.pendingApproval = {
-            title: text.slice(0, 80),
-            prompt: text,
-            intervalMinutes: /每周/.test(text) ? 10080 : 1440,
-            maxExecutions: times,
+            taskId: crypto.randomUUID(),
+            expiresAt: new Date(Date.now() + 600000).toISOString(),
+            input: {
+              title: prompt,
+              prompt,
+              intervalMinutes: /每周/.test(text) ? 10080 : 1440,
+              maxExecutions: times,
+            },
           };
-          answer = `**示例授权范围**\n\n每 ${state.pendingApproval.intervalMinutes / 60} 小时一次，最多 ${times} 次。真实版本需要本机服务持续运行，每次可能消耗模型额度。\n\n回复“确认跟进”保存示例，或“取消跟进”。`;
+          answer = "**示例授权范围**\n\n" + describe(state.pendingApproval);
         } else
           answer = "示例跟进还需要执行上限，例如“每天回顾项目进展，最多三次”。";
       } else if (/邮件|日历|购买|部署/.test(text))
@@ -154,6 +166,11 @@ async function api(path: string, options: RequestInit = {}) {
       (r) => r.id === suffix.split("/").pop(),
     );
     routine.enabled = body.enabled;
+    if (body.enabled)
+      routine.nextAt = new Date(
+        (body.skipAt ? Date.parse(body.skipAt) : Date.now()) +
+          routine.intervalMinutes * 60000,
+      ).toISOString();
     save();
     return routine;
   }
@@ -171,7 +188,7 @@ function Demo() {
   return (
     <>
       <div className="pd-bar">
-        <strong>亦伴 · Personal Agent</strong>
+        <strong>亦伴 · v0.8.0</strong>
         <a href="../tutorial/">上一版操作视频</a>
         <a href="../demo/">原版六步实拍</a>
         <a href="https://github.com/Yiheng-guo/ai-pm-worker#readme">

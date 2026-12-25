@@ -1,16 +1,16 @@
 # 亦伴 · 个人产品助理
 
-懂项目背景的 AI 产品研究助理。用 nanobot 执行研究，连接造物验证原型，在一个工作台里查看项目背景、对话、证据、需求、原型、待办和真实评测。
+亦伴帮你研究产品、回顾项目、整理需求，并把有依据的需求交给造物生成原型。你也可以委托它定期跟进，自己决定跟多久、什么时候接手。
 
-[对话体验](https://yiheng-guo.github.io/ai-pm-worker/personal/) · [体验交互原型](https://yiheng-guo.github.io/ai-pm-worker/demo/prototype.html) · [实拍与来源记录](docs/demo/README.md) · [完整本机启动指南](docs/PUBLIC_DEMO.md)
+**[在线体验 v0.8.0](https://yiheng-guo.github.io/ai-pm-worker/personal/)** · [迭代记录](docs/ITERATION_V08.md) · [本机启动](docs/PUBLIC_DEMO.md) · [操作视频](https://yiheng-guo.github.io/ai-pm-worker/tutorial/) · [原型体验](https://yiheng-guo.github.io/ai-pm-worker/demo/prototype.html) · [实拍与来源](docs/demo/README.md)
 
-这是在原有亦伴和造物上的整合迭代：亦伴提供统一研究工作台，nanobot 执行受控研究，造物是独立原型服务。公开演示用于了解流程和体验示例原型，不连接你的私人工作空间，也不调用模型；完整研究能力按下方步骤在本机运行。
+## 一分钟试试，换个话题再回来
 
-当前版本 **0.7.0**：以持续对话为主入口。直接说任务，nanobot 理解意图后自动选择研究、回顾、目标保存、有限次跟进或造物原型；关键参数缺失时追问，定期调用先在对话中展示授权范围。目标、跟进和执行记录默认收起，进展与结果回到同一段对话。任务理解与执行的模型用量分别记录。完整能力仍需本机服务；邮件、日历、电脑操作尚未接入。见 [实现与验证](docs/ITERATION_V07.md)。
+1. 点「试试定期跟进」并发送。问「这三次怎么算的？」再说「改成五次」。
+2. 另起话题，发送「记住我的目标：整理本周交付」。刚才的计划会自动存成草稿。
+3. 说「继续草稿」，核对仍是五次，点「确认示例」。打开「背景与记录」，试试「跳过下次」和「暂停后续」。
 
-[观看上一版3分钟操作视频](https://yiheng-guo.github.io/ai-pm-worker/tutorial/) · **[体验新版公开交互演示](https://yiheng-guo.github.io/ai-pm-worker/personal/)** · [原版六步真实案例](https://yiheng-guo.github.io/ai-pm-worker/demo/)
-
-公开演示不调用模型、不连接你的私人项目、不执行后台跟进；真实功能在本机运行。
+在线版在浏览器里模拟交互，刷新后可继续，点「重置示例」可清空。请勿输入敏感信息。本机版通过 nanobot 执行研究和回顾，定期跟进需要本机服务运行。邮件、日历和电脑操作尚未接入。
 
 ## 你能完成什么
 

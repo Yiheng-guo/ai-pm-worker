@@ -1,3 +1,4 @@
+import type { Draft } from "./followup";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { ArrowUp, ArrowUpRight, Sparkles, X } from "lucide-react";
@@ -12,6 +13,7 @@ type Task = {
   text: string;
   status: string;
   stage?: string;
+  routineId?: string;
   runId?: string;
   createdAt: string;
   answer?: string;
@@ -22,6 +24,8 @@ type Task = {
   prototype?: { title: string; version: number };
 };
 type Space = {
+  pendingApproval?: Draft;
+  drafts?: Draft[];
   tasks: Task[];
   goals: { id: string; text: string; done: boolean }[];
   routines: {
@@ -30,6 +34,7 @@ type Space = {
     enabled: boolean;
     executions: number;
     maxExecutions: number;
+    nextAt?: string;
     intervalMinutes: number;
   }[];
 };
@@ -99,6 +104,40 @@ export default function PersonalHome({
     if (follow.current && thread.current)
       thread.current.scrollTop = thread.current.scrollHeight;
   }, [space]);
+  async function act(
+    message: string,
+    target?: string,
+    routine?: string,
+    enabled = false,
+    skipAt?: string,
+  ) {
+    if (busy || cloud) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(base + (routine ? "/routines/" + routine : "/chat"), {
+        method: routine ? "PATCH" : "POST",
+        body: JSON.stringify(
+          routine
+            ? { enabled, skipAt }
+            : {
+                text: message,
+                target,
+                expected: space?.pendingApproval?.taskId ?? null,
+              },
+        ),
+      });
+      if (!routine) {
+        follow.current = true;
+        setContext(false);
+      }
+      setSpace(await api(base));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (busy || !text.trim() || cloud) return;
@@ -107,7 +146,10 @@ export default function PersonalHome({
     try {
       await api(base + "/chat", {
         method: "POST",
-        body: JSON.stringify({ text: text.trim() }),
+        body: JSON.stringify({
+          text: text.trim(),
+          expected: space?.pendingApproval?.taskId ?? null,
+        }),
       });
       setText("");
       follow.current = true;
@@ -134,13 +176,15 @@ export default function PersonalHome({
       setBusy(false);
     }
   }
+  const pending = space?.pendingApproval;
+  const expired = pending && Date.parse(pending.expiresAt) <= Date.now();
   const active = space?.tasks.filter((t) => !final(t)).length || 0;
   return (
     <div className="pa-home pa-chat-first">
       <header className="pa-head">
         <div>
           <span className="pa-kicker">YIBAN · YOUR PERSONAL AGENT</span>
-          <h1>说你想做什么，剩下的交给亦伴。</h1>
+          <h1>今天，想让我帮你跟进什么？</h1>
           <p>{project.name} · 进展、结果和下一步，都在这段对话里。</p>
         </div>
         <button
@@ -149,6 +193,9 @@ export default function PersonalHome({
           onClick={() => setContext(!context)}
         >
           {context ? "收起" : "背景与记录"}
+          {!context &&
+            !!space?.drafts?.length &&
+            " · " + space.drafts.length + " 份草稿"}
         </button>
       </header>
       <div className={`pa-layout ${context ? "with-context" : ""}`}>
@@ -191,7 +238,12 @@ export default function PersonalHome({
                     “研究这个竞品，判断对我的项目有什么价值，写一份需求草稿。”
                   </p>
                   <p>“记住我的目标：把产品研究做成可检查的作品。”</p>
-                  <p>“每天回顾一次项目进展，最多三次。”</p>
+                  <button
+                    className="pa-try"
+                    onClick={() => setText("每天回顾项目进展，最多三次")}
+                  >
+                    试试定期跟进 ↗
+                  </button>
                 </div>
               </div>
             )}
@@ -277,6 +329,37 @@ export default function PersonalHome({
                 </div>
               </article>
             ))}
+            {pending && (
+              <section className="pa-plan" key={pending.taskId}>
+                <strong>
+                  {expired ? "已过期 · 尚未启用" : "等你确认 · 尚未启用"}
+                </strong>
+                <div>{pending.input.prompt}</div>每{" "}
+                {pending.input.intervalMinutes / 60} 小时 · 最多{" "}
+                {pending.input.maxExecutions} 次
+                <div>
+                  {!expired && (
+                    <>
+                      <button disabled={busy} onClick={() => act("确认跟进")}>
+                        {demo ? "确认示例" : "确认跟进"}
+                      </button>
+                      <button disabled={busy} onClick={() => act("次数怎么算")}>
+                        次数怎么算
+                      </button>
+                    </>
+                  )}
+                  <button disabled={busy} onClick={() => act("先放一放")}>
+                    先放一放
+                  </button>
+                  <button disabled={busy} onClick={() => act("取消跟进")}>
+                    放弃
+                  </button>
+                </div>
+                {expired
+                  ? "先保存，再从背景与记录找回。"
+                  : "可以直接说「改成五次」。换话题会自动保存草稿。"}
+              </section>
+            )}
           </div>
           {error && (
             <div className="pa-error" role="alert">
@@ -323,6 +406,32 @@ export default function PersonalHome({
         </section>
         {context && (
           <aside className="pa-side">
+            {!!space?.drafts?.length && (
+              <section className="pa-card">
+                <h2>跟进草稿 · 未启用</h2>
+                {space.drafts.map((d) => (
+                  <div className="pa-plan" key={d.taskId}>
+                    <strong>{d.input.prompt}</strong>
+                    <div>
+                      每 {d.input.intervalMinutes / 60} 小时 · 最多{" "}
+                      {d.input.maxExecutions} 次
+                    </div>
+                    <button
+                      disabled={busy}
+                      onClick={() => act("继续草稿", d.taskId)}
+                    >
+                      继续编辑
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => act("删除草稿", d.taskId)}
+                    >
+                      删除草稿
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
             <section className="pa-card">
               <h2>正在记住的方向</h2>
               {space?.goals
@@ -336,15 +445,56 @@ export default function PersonalHome({
             </section>
             <section className="pa-card">
               <h2>正在跟进</h2>
-              {space?.routines.map((r) => (
-                <p key={r.id}>
-                  {r.title}
-                  <br />每 {r.intervalMinutes / 60} 小时 · {r.executions}/
-                  {r.maxExecutions} 次 ·{" "}
-                  {r.enabled ? "启用" : "暂停 / 达到上限"}
-                </p>
-              ))}
-              <p>在对话里设置，或说“暂停全部跟进”。</p>
+              {space?.routines.map((r) => {
+                const last = space.tasks
+                  .filter((t) => t.routineId === r.id)
+                  .at(-1);
+                const full = r.executions >= r.maxExecutions;
+                return (
+                  <div className="pa-plan" key={r.id}>
+                    <strong>{r.title}</strong>
+                    <div>
+                      已排队 {r.executions}/{r.maxExecutions} 次 · 每{" "}
+                      {r.intervalMinutes / 60} 小时
+                    </div>
+                    <div>
+                      {full
+                        ? "已达上限"
+                        : r.enabled
+                          ? (demo ? "模拟下次 " : "下次 ") +
+                            new Date(r.nextAt!).toLocaleString()
+                          : "已暂停"}
+                    </div>
+                    {last && (
+                      <div>
+                        最近一次 · {status[last.status]}{" "}
+                        {new Date(last.createdAt).toLocaleString()}
+                      </div>
+                    )}
+                    {r.enabled && r.nextAt && (
+                      <button
+                        disabled={busy}
+                        onClick={() => act("", undefined, r.id, true, r.nextAt)}
+                      >
+                        跳过下次
+                      </button>
+                    )}
+                    {(!full || (last && !final(last) && !last.runId)) && (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          act("", undefined, r.id, !r.enabled && !full)
+                        }
+                      >
+                        {r.enabled || full ? "暂停后续" : "恢复跟进"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              <p>
+                跳过下次不扣次数。暂停会停止后续排队并取消尚未启动的委托。已启动的执行需在详情中单独取消。
+              </p>
             </section>
             <section className="pa-card">
               <h2>项目背景与确认记忆</h2>

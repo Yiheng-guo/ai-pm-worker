@@ -1,3 +1,4 @@
+import { control, park, describe } from "../src/followup.ts";
 import express from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -253,15 +254,19 @@ export function createPersonalAgent({
           intervalMinutes: plan.intervalMinutes,
           maxExecutions: plan.maxExecutions,
         };
-        space.pendingApproval = {
+        const draft = {
           taskId: task.id,
           input,
           expiresAt: new Date(clock() + 600000).toISOString(),
         };
-        complete(
-          task,
-          `我准备每 ${plan.intervalMinutes / 60} 小时执行一次，最多 ${plan.maxExecutions} 次：\n\n${plan.prompt}\n\n首次在一个间隔后执行；需要本机服务持续运行，每次可能消耗模型额度。回复“确认跟进”启用，或“取消跟进”放弃（10 分钟内有效）。`,
-        );
+        if (space.tasks.filter((t) => !t.routineId).at(-1)?.id !== task.id) {
+          (space.drafts ??= []).unshift(draft);
+          complete(task, "你已开始聊其他事，这份计划已存入草稿，没有启用。");
+        } else {
+          park(space);
+          space.pendingApproval = draft;
+          complete(task, describe(draft));
+        }
         break;
       }
       case "pause":
@@ -342,18 +347,35 @@ export function createPersonalAgent({
     }
   }
   mutation("/:projectId/chat", "post", async (space, req) => {
-    const { text } = z
-      .object({ text: z.string().trim().min(1).max(8000) })
+    const { text, expected, target } = z
+      .object({
+        text: z.string().trim().min(1).max(8000),
+        expected: z.string().nullable().optional(),
+        target: z.string().optional(),
+      })
       .strict()
       .parse(req.body);
+    const id = randomUUID();
+    const answer = control(
+      space,
+      text,
+      clock(),
+      id,
+      (input) => {
+        createRoutine(space, input).kind = "chat";
+      },
+      expected,
+      target,
+    );
     const direct =
+      answer !== undefined ||
       /^(?:请)?(?:帮我)?(?:记住|记录)(?:我的)?(?:长期)?目标[：:]/.test(text) ||
-      /^(?:请)?暂停(?:全部|所有)(?:定期)?跟进[。！!]?$/i.test(text) ||
-      (space.pendingApproval &&
-        /^(确认跟进|确认|同意|可以|好|yes|取消跟进|取消|算了|no)[。！!]?$/i.test(
-          text,
-        ));
+      /^(?:请)?暂停(?:全部|所有)(?:定期)?跟进[。！!]?$/i.test(text);
     const task = enqueue(space, text, "chat", null, direct);
+    if (answer !== undefined) {
+      complete(task, answer);
+      return task;
+    }
     const goal = text.match(
       /^(?:请)?(?:帮我)?(?:记住|记录)(?:我的)?(?:长期)?目标[：:]\s*(.+)$/s,
     );
@@ -366,35 +388,6 @@ export function createPersonalAgent({
       delete space.pendingApproval;
       applyPlan(space, task, { action: "pause", targetId: "all" });
       return task;
-    }
-    if (
-      /^(确认跟进|确认|同意|可以|好|yes)[。！!]?$/i.test(text) &&
-      space.pendingApproval
-    ) {
-      const pending = space.pendingApproval;
-      delete space.pendingApproval;
-      if (Date.parse(pending.expiresAt) <= clock())
-        complete(task, "这次跟进授权已过期，请重新告诉我执行范围。");
-      else {
-        const routine = createRoutine(space, pending.input);
-        routine.kind = "chat";
-        complete(
-          task,
-          "已启用跟进：每 " +
-            pending.input.intervalMinutes / 60 +
-            " 小时一次，最多 " +
-            pending.input.maxExecutions +
-            " 次。你可以随时说“暂停全部跟进”。",
-        );
-      }
-    } else if (
-      /^(取消跟进|取消|算了|no)[。！!]?$/i.test(text) &&
-      space.pendingApproval
-    ) {
-      delete space.pendingApproval;
-      complete(task, "已放弃本次跟进设置，没有新增定期调用。");
-    } else {
-      delete space.pendingApproval;
     }
     return task;
   });
@@ -441,13 +434,28 @@ export function createPersonalAgent({
     return routine;
   });
   mutation("/:projectId/routines/:id", "patch", async (space, req) => {
-    const { enabled } = z
-      .object({ enabled: z.boolean() })
+    const { enabled, skipAt } = z
+      .object({ enabled: z.boolean(), skipAt: z.string().optional() })
       .strict()
       .parse(req.body);
     const routine = space.routines.find((r) => r.id === req.params.id);
     if (!routine)
       throw Object.assign(new Error("定期任务不存在。"), { status: 404 });
+    if (skipAt !== undefined) {
+      if (
+        !enabled ||
+        !routine.enabled ||
+        skipAt !== routine.nextAt ||
+        Date.parse(skipAt) <= clock()
+      )
+        throw Object.assign(new Error("排期已变化，请核对下次时间。"), {
+          status: 409,
+        });
+      routine.nextAt = new Date(
+        Date.parse(skipAt) + routine.intervalMinutes * 60000,
+      ).toISOString();
+      return routine;
+    }
     if (enabled && routine.executions >= routine.maxExecutions)
       throw new Error("已到达执行上限，请重新创建任务并授权次数。");
     if (
@@ -456,6 +464,18 @@ export function createPersonalAgent({
       space.routines.filter((r) => r.enabled).length >= 5
     )
       throw new Error("最多启用 5 个定期任务。");
+    if (!enabled)
+      for (const t of space.tasks) {
+        if (
+          t.routineId === routine.id &&
+          !t.runId &&
+          ["queued", "planning"].includes(t.status)
+        ) {
+          planning.get(t.id)?.abort();
+          t.status = "cancelled";
+          t.finishedAt = timestamp();
+        }
+      }
     routine.enabled = enabled;
     if (enabled)
       routine.nextAt = new Date(
@@ -546,6 +566,7 @@ export function createPersonalAgent({
             .at(-1);
           if (
             previous?.intent === "routine" &&
+            previous.answer?.startsWith("定期研究还需要") &&
             /次|小时|每天|每周|每月|\d|[一二两三四五六七八九十]/.test(
               task.text,
             ) &&

@@ -422,3 +422,84 @@ test("待执行队列满仍可暂停跟进，无关目标消息撤销待确认�
   );
   assert.equal((await f.request()).data.routines[0].enabled, false);
 });
+test("追问、改版、旧页面确认、切题和恢复草稿", async (t) => {
+  const f = await planned(t, [
+    plan("routine", { intervalMinutes: 1440, maxExecutions: 3 }),
+  ]);
+  await f.chat("每天回顾项目进展，最多三次");
+  const state = async () => (await f.request()).data;
+  const old = (await state()).pendingApproval.taskId;
+  assert.match((await f.chat("这三次是怎么算的？")).answer, /排队/);
+  await f.chat("改成五次");
+  assert.equal((await state()).pendingApproval.input.maxExecutions, 5);
+  await f.request("/chat", "POST", { text: "确认跟进", expected: old });
+  await f.chat("好");
+  assert.equal((await state()).routines.length, 0);
+  await f.chat("记住我的目标：把项目做完");
+  await f.chat("确认跟进");
+  assert.equal((await state()).drafts.length, 1);
+  assert.equal((await state()).routines.length, 0);
+  await f.chat("继续草稿");
+  await f.chat("确认跟进");
+  await f.chat("确认跟进");
+  assert.equal((await state()).routines.length, 1);
+  assert.equal((await state()).routines[0].maxExecutions, 5);
+  assert.equal(f.inputs.length, 1);
+});
+test("只跳过一次不扣额度，重复操作不叠加，暂停和恢复仅影响选中项", async (t) => {
+  const f = await fixture(t);
+  const create = async (title) =>
+    (
+      await f.request("/routines", "POST", {
+        title,
+        prompt: "回顾项目进展",
+        intervalMinutes: 60,
+        maxExecutions: 3,
+      })
+    ).data;
+  const r = await create("项目一");
+  await create("项目二");
+  const patch = async (body) => f.request("/routines/" + r.id, "PATCH", body);
+  const skip = { enabled: true, skipAt: r.nextAt };
+  assert.equal(
+    Date.parse((await patch(skip)).data.nextAt) - Date.parse(r.nextAt),
+    3600000,
+  );
+  assert.equal((await patch(skip)).status, 409);
+  await patch({ enabled: false });
+  const rows = (await f.request()).data.routines;
+  assert.deepEqual(
+    rows.map((x) => x.enabled),
+    [false, true],
+  );
+  assert.equal(rows[0].executions, 0);
+  assert.equal((await patch({ enabled: true })).data.enabled, true);
+});
+test("改频率、过期再找回、拒绝越界和多份草稿误选", async (t) => {
+  const f = await planned(
+    t,
+    [1, 2].map(() =>
+      plan("routine", { intervalMinutes: 1440, maxExecutions: 3 }),
+    ),
+  );
+  await f.chat("每天跟进项目一，最多三次");
+  await f.chat("改为每周一次");
+  await f.chat("改成每169小时一次");
+  await f.chat("改成11次");
+  f.advance(600001);
+  await f.chat("确认跟进");
+  await f.chat("每天跟进项目二，最多三次");
+  await f.chat("先放一放");
+  assert.match((await f.chat("继续草稿")).answer, /选中/);
+  const drafts = (await f.request()).data.drafts;
+  assert.equal(drafts.length, 2);
+  await f.request("/chat", "POST", {
+    text: "继续草稿",
+    target: drafts[1].taskId,
+  });
+  await f.chat("确认跟进");
+  const s = (await f.request()).data;
+  assert.equal(s.routines[0].intervalMinutes, 10080);
+  assert.equal(s.routines[0].maxExecutions, 3);
+  assert.equal(s.drafts.length, 1);
+});
